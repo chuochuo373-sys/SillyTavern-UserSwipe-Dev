@@ -1,4 +1,4 @@
-// User Swipe Plugin - 终极防崩修复版
+// User Swipe Plugin - Ultimate Version
 (function() {
     'use strict';
     const PLUGIN_NAME = 'user-swipe';
@@ -14,70 +14,85 @@
 
     function getCurrentPersonaInfo() {
         const context = getContext();
-        return { 
-            name: context?.name1 || 'User', 
-            avatar: context?.user_avatar || 'user-default.png' 
-        };
+        const name = context?.name1 || 'User';
+        // 从当前上下文中获取头像文件名，如果没有则提供默认值
+        let avatar = context?.user_avatar || 'user-default.png';
+        return { name, avatar };
     }
 
     function parseAvatar(fileUrl) {
         if (!fileUrl) return 'user-default.png';
-        const match = String(fileUrl).match(/file=([^&]+)/);
+        const match = fileUrl.match(/file=([^&]+)/);
         return match ? match[1] : fileUrl;
     }
 
-    // 1. 数据迁移
+    // 1. 迁移旧数据
     function migrateUserSwipeData(message) {
-        try {
-            if (!message.user_swipes) {
-                const pInfo = { name: message.name || 'User', avatar: parseAvatar(message.force_avatar) };
-                message.user_swipes = {
-                    versions: [{
-                        text: message.mes || '',
-                        personaName: pInfo.name,
-                        personaAvatar: pInfo.avatar,
-                        reasoning: message.reasoning || '',
-                        files: Array.isArray(message.files) ? JSON.parse(JSON.stringify(message.files)) : [],
-                        extra: typeof message.extra === 'object' && message.extra !== null ? JSON.parse(JSON.stringify(message.extra)) : {}
-                    }],
-                    currentIndex: 0
-                };
-                return;
-            }
-
-            const us = message.user_swipes;
-            if (!Array.isArray(us.versions) || us.versions.length === 0) {
-                us.versions = [{ text: message.mes || '', personaName: 'User', personaAvatar: 'user-default.png', reasoning: '', files: [], extra: {} }];
-                us.currentIndex = 0;
-                return;
-            }
-
-            const defaultPersona = { name: message.name || 'User', avatar: parseAvatar(message.force_avatar) };
-            us.versions = us.versions.map(v => {
-                if (!v || typeof v !== 'object') v = { text: String(v || '') };
-                return {
-                    text: v.text || '',
-                    personaName: v.personaName || defaultPersona.name,
-                    personaAvatar: v.personaAvatar || defaultPersona.avatar,
-                    reasoning: v.reasoning || '',
-                    files: Array.isArray(v.files) ? v.files : [],
-                    extra: typeof v.extra === 'object' && v.extra !== null ? v.extra : {}
-                };
-            });
-
-            if (typeof us.currentIndex !== 'number' || us.currentIndex < 0 || us.currentIndex >= us.versions.length) {
-                us.currentIndex = 0;
-            }
-        } catch (e) {
-            console.error('[UserSwipe] 迁移数据报错:', e);
+        if (!message.user_swipes) {
+            // 完全初始化
+            const pInfo = { name: message.name || 'User', avatar: parseAvatar(message.force_avatar) };
+            message.user_swipes = {
+                versions: [{
+                    text: message.mes || '',
+                    personaName: pInfo.name,
+                    personaAvatar: pInfo.avatar,
+                    reasoning: message.reasoning || '',
+                    files: message.files ? JSON.parse(JSON.stringify(message.files)) : [],
+                    extra: message.extra ? JSON.parse(JSON.stringify(message.extra)) : {}
+                }],
+                currentIndex: 0
+            };
+            return;
         }
+
+        const us = message.user_swipes;
+        if (!us.versions) us.versions = [];
+        if (us.versions.length === 0) {
+            us.versions.push({ text: '', personaName: 'User', personaAvatar: 'user-default.png' });
+            us.currentIndex = 0;
+        }
+
+        // 兼容旧版的字符串数组或没有元数据的对象
+        let needSync = false;
+        const defaultPersona = { name: message.name || 'User', avatar: parseAvatar(message.force_avatar) };
+
+        us.versions = us.versions.map(v => {
+            if (typeof v === 'string') {
+                needSync = true;
+                return {
+                    text: v,
+                    personaName: defaultPersona.name,
+                    personaAvatar: defaultPersona.avatar,
+                    reasoning: '',
+                    files: [],
+                    extra: {}
+                };
+            }
+            // 补齐缺失字段
+            let changed = false;
+            if (v.personaName === undefined) { v.personaName = defaultPersona.name; changed = true; }
+            if (v.personaAvatar === undefined) { v.personaAvatar = defaultPersona.avatar; changed = true; }
+            if (v.reasoning === undefined) { v.reasoning = ''; changed = true; }
+            if (v.files === undefined) { v.files = []; changed = true; }
+            if (v.extra === undefined) { v.extra = {}; changed = true; }
+            if (changed) needSync = true;
+            return v;
+        });
+
+        if (typeof us.currentIndex !== 'number' || us.currentIndex < 0 || us.currentIndex >= us.versions.length) {
+            us.currentIndex = 0;
+            needSync = true;
+        }
+
+        if (needSync) getContext()?.saveChat?.();
     }
 
-    // 2. 同步字段
+    // 2. 同步到 ST 标准字段
     function syncStandardFields(message) {
         const us = message.user_swipes;
         if (!us || !Array.isArray(us.versions)) return;
         
+        // 只同步文本给 swipes，保持兼容性
         message.swipes = us.versions.map(v => v.text);
         message.swipe_id = us.currentIndex;
         
@@ -86,37 +101,61 @@
             message.mes = current.text;
             message.name = current.personaName;
             message.force_avatar = `/thumbnail?type=persona&file=${current.personaAvatar}`;
+            
+            // 同步元数据
             message.reasoning = current.reasoning || '';
-            message.files = JSON.parse(JSON.stringify(current.files || []));
-            if (current.extra) message.extra = JSON.parse(JSON.stringify(current.extra));
+            message.files = current.files ? JSON.parse(JSON.stringify(current.files)) : [];
+            if (current.extra) {
+                message.extra = JSON.parse(JSON.stringify(current.extra));
+            }
         }
     }
 
+    // 3. 同步当前编辑内容
     function syncCurrentEdit(message) {
         const us = message?.user_swipes;
         if (!us || !Array.isArray(us.versions)) return;
         const current = us.versions[us.currentIndex];
         if (!current) return;
 
-        if (typeof message.mes === 'string') current.text = message.mes;
-        if (message.reasoning !== undefined) current.reasoning = message.reasoning;
-        if (Array.isArray(message.files)) current.files = JSON.parse(JSON.stringify(message.files));
-        if (message.extra && message.extra.bias !== undefined) {
-            if (!current.extra) current.extra = {};
-            current.extra.bias = message.extra.bias;
+        let changed = false;
+        if (typeof message.mes === 'string' && current.text !== message.mes) {
+            current.text = message.mes;
+            changed = true;
         }
+        if (message.reasoning !== undefined && current.reasoning !== message.reasoning) {
+            current.reasoning = message.reasoning;
+            changed = true;
+        }
+        // 附件和extra通常变化较少，但在编辑界面可能被修改，一并同步
+        if (message.files) {
+            const currentFilesStr = JSON.stringify(current.files);
+            const msgFilesStr = JSON.stringify(message.files);
+            if (currentFilesStr !== msgFilesStr) {
+                current.files = JSON.parse(msgFilesStr);
+                changed = true;
+            }
+        }
+        if (message.extra) {
+            // extra 包含很多 ST 内部变量，只同步关键的
+            if (message.extra.bias !== current.extra?.bias) {
+                if (!current.extra) current.extra = {};
+                current.extra.bias = message.extra.bias;
+                changed = true;
+            }
+        }
+        if (changed) getContext()?.saveChat?.();
     }
 
+    // 4. 更新渲染
     function updateMessageContent(message, element, newText) {
         message.mes = newText;
         const mesText = element.querySelector('.mes_text');
         if (!mesText) return;
         const context = getContext();
-        try {
-            if (context?.renderMessageText) mesText.innerHTML = context.renderMessageText(message, newText);
-            else if (window.renderMessageText) mesText.innerHTML = window.renderMessageText(message, newText);
-            else mesText.textContent = newText;
-        } catch(e) { mesText.textContent = newText; }
+        if (context?.renderMessageText) mesText.innerHTML = context.renderMessageText(message, newText);
+        else if (window.renderMessageText) mesText.innerHTML = window.renderMessageText(message, newText);
+        else mesText.textContent = newText;
     }
 
     function triggerEdit(element) {
@@ -130,52 +169,37 @@
         return mesId ? context.chat[mesId] : null;
     }
 
-    // 3. 纯手搓原生样式弹窗（绝对不被吞）
-    function showCustomPopup(title, options) {
+    // 5. 调用原生多按钮弹窗
+    async function showCustomPopup(title, options) {
+        const context = getContext();
+        if (!context?.Popup) {
+            // 降级到原生 confirm
+            const res = confirm(title + "\n(确定=第一个按钮, 取消=取消)");
+            return res ? options[0].value : null;
+        }
+        // ST 原生 Popup 支持多按钮数组
         return new Promise((resolve) => {
-            const backdrop = document.createElement('div');
-            backdrop.className = 'user-swipe-modal-backdrop';
-            
-            const modal = document.createElement('div');
-            modal.className = 'user-swipe-modal';
-            
-            const titleEl = document.createElement('div');
-            titleEl.className = 'user-swipe-modal-title';
-            titleEl.textContent = title;
-            
-            const btnContainer = document.createElement('div');
-            btnContainer.className = 'user-swipe-modal-buttons';
-            
-            options.forEach(opt => {
-                const btn = document.createElement('button');
-                btn.className = `user-swipe-modal-btn ${opt.value !== 'cancel' ? 'user-swipe-modal-btn-primary' : ''}`;
-                btn.textContent = opt.text;
-                btn.onclick = () => {
-                    document.body.removeChild(backdrop);
-                    resolve(opt.value);
-                };
-                btnContainer.appendChild(btn);
+            context.Popup.show({
+                type: 'confirm',
+                title: title,
+                customButtons: options.map(opt => ({
+                    text: opt.text,
+                    result: opt.value,
+                    class: opt.class || 'popup-button-ok'
+                })),
+                onClose: (result) => resolve(result)
             });
-            
-            modal.appendChild(titleEl);
-            modal.appendChild(btnContainer);
-            backdrop.appendChild(modal);
-            document.body.appendChild(backdrop);
         });
     }
 
-    // 4. 挂载控件
+    // 6. 添加 UI 控件与交互
     function addSwipeControls(message, element) {
         if (!message?.is_user || !element) return;
-        
-        // 【关键修复】强制清理旧插件可能残留的 DOM
-        const oldLeft = element.querySelector('.user-swipe-left');
-        const oldRight = element.querySelector('.user-swipe-right-container');
-        if (oldLeft) oldLeft.remove();
-        if (oldRight) oldRight.remove();
+        if (element.querySelector('.user-swipe-left, .user-swipe-right-container')) return;
 
         migrateUserSwipeData(message);
 
+        // 创建左右按钮
         const left = document.createElement('span');
         left.className = 'user-swipe-left fa-solid fa-chevron-left interactable';
         left.title = '上一个版本';
@@ -198,7 +222,7 @@
         function updateUI() {
             const count = message.user_swipes.versions.length;
             const idx = message.user_swipes.currentIndex;
-            left.style.display = count > 1 ? 'flex' : 'none';
+            left.style.display = count > 1 ? 'flex' : 'none'; // 保持原逻辑，单版本不显示左箭头
             counter.textContent = `${idx + 1}/${count}`;
         }
         updateUI();
@@ -213,8 +237,10 @@
             swipes.currentIndex = newIndex;
             syncStandardFields(message);
             
+            // 重新渲染楼层头和正文
             const headName = element.querySelector('.name_text');
             if (headName) headName.textContent = message.name;
+            
             const avatarImg = element.querySelector('.avatar img');
             if (avatarImg && message.force_avatar) avatarImg.src = message.force_avatar;
 
@@ -234,12 +260,48 @@
             if (swipes.currentIndex < swipes.versions.length - 1) {
                 setVersion(swipes.currentIndex + 1);
             } else {
+                // 最后一条，点击新建
                 triggerCreateSwipe(message, element, false);
             }
         });
+
+        // 拦截删除按钮 (如果存在)
+        const deleteBtn = element.querySelector('.mes_delete');
+        if (deleteBtn && !deleteBtn.dataset.intercepted) {
+            deleteBtn.dataset.intercepted = 'true';
+            deleteBtn.addEventListener('click', async (e) => {
+                const count = message.user_swipes.versions.length;
+                if (count > 1 && !element.classList.contains('editing')) {
+                    // 原生删除逻辑拦截
+                    e.stopPropagation();
+                    e.preventDefault();
+                    
+                    const choice = await showCustomPopup('确定删除这条消息吗？', [
+                        { text: '删除当前Swipe', value: 'current', class: 'popup-button-cancel' },
+                        { text: '删除整层楼', value: 'all', class: 'popup-button-cancel' },
+                        { text: '取消', value: 'cancel', class: 'popup-button-ok' }
+                    ]);
+                    
+                    if (choice === 'current') {
+                        syncCurrentEdit(message);
+                        message.user_swipes.versions.splice(message.user_swipes.currentIndex, 1);
+                        message.user_swipes.currentIndex = Math.max(0, message.user_swipes.currentIndex - 1);
+                        syncStandardFields(message);
+                        // 强制重载页面或者局部刷新，这里简单处理为重新扫描
+                        element.remove();
+                        setTimeout(scan, 50);
+                        getContext()?.saveChat?.();
+                    } else if (choice === 'all') {
+                        // 放行原生删除
+                        deleteBtn.dataset.intercepted = 'false';
+                        deleteBtn.click();
+                    }
+                }
+            }, true);
+        }
     }
 
-    // 5. 注入菜单
+    // 7. 注入操作菜单按钮
     function injectMenuButton(message, element) {
         if (!message?.is_user || !element) return;
         const buttons = element.querySelector('.mes_buttons');
@@ -249,11 +311,12 @@
         btn.className = 'mes_button user-swipe-menu-btn fa-solid fa-layer-group interactable';
         btn.title = '创建/复制 Swipe';
         
-        btn.addEventListener('click', (e) => {
+        btn.addEventListener('click', async (e) => {
             e.stopPropagation();
             triggerCreateSwipe(message, element, true);
         });
         
+        // 插入到小铅笔（编辑）图标后面
         const editBtn = buttons.querySelector('.mes_edit');
         if (editBtn) {
             editBtn.insertAdjacentElement('afterend', btn);
@@ -262,24 +325,30 @@
         }
     }
 
+    // 8. 新建/复制的通用逻辑
     async function triggerCreateSwipe(message, element, fromMenu) {
         const us = message.user_swipes;
-        if (!us) return;
         const current = us.versions[us.currentIndex];
         const currentPersona = getCurrentPersonaInfo();
         
         const isPersonaChanged = current.personaName !== currentPersona.name || current.personaAvatar !== currentPersona.avatar;
         const title = fromMenu ? '创建新 Swipe' : '是否创建新的 swipe？';
         
-        let options = fromMenu ? [
-            { text: '空白新建', value: 'blank' },
-            { text: '复制当前', value: 'copy' },
-            { text: '取消', value: 'cancel' }
-        ] : [
-            { text: '确定', value: 'blank' },
-            { text: '复制', value: 'copy' },
-            { text: '取消', value: 'cancel' }
-        ];
+        let options = [];
+        if (fromMenu) {
+            options = [
+                { text: '空白新建', value: 'blank' },
+                { text: '复制当前', value: 'copy' },
+                { text: '取消', value: 'cancel', class: 'popup-button-cancel' }
+            ];
+        } else {
+            // 点击 > 的逻辑
+            options = [
+                { text: '确定', value: 'blank' },
+                { text: '复制', value: 'copy' },
+                { text: '取消', value: 'cancel', class: 'popup-button-cancel' }
+            ];
+        }
 
         const choice = await showCustomPopup(title, options);
         if (!choice || choice === 'cancel') return;
@@ -289,24 +358,30 @@
         let newText = '';
         if (choice === 'copy') {
             newText = current.text;
+            // 如果是从 > 触发，且人设变了，自动替换名字
             if (!fromMenu && isPersonaChanged && current.personaName !== currentPersona.name) {
                 newText = newText.replace(new RegExp(escapeRegExp(current.personaName), 'g'), currentPersona.name);
             }
+        } else if (choice === 'blank') {
+            newText = ''; // 空白
         }
 
+        // 创建新版本，继承文件、思维链等元数据（如果复制的话，或者按你的要求默认继承再修改）
         const newVersion = {
             text: newText,
             personaName: currentPersona.name,
             personaAvatar: currentPersona.avatar,
             reasoning: choice === 'copy' ? current.reasoning : '',
-            files: choice === 'copy' ? JSON.parse(JSON.stringify(current.files || [])) : [],
-            extra: choice === 'copy' ? JSON.parse(JSON.stringify(current.extra || {})) : {}
+            files: choice === 'copy' ? JSON.parse(JSON.stringify(current.files)) : [],
+            extra: choice === 'copy' ? JSON.parse(JSON.stringify(current.extra)) : {}
         };
+        if (!newVersion.extra) newVersion.extra = {};
 
         us.versions.push(newVersion);
         us.currentIndex = us.versions.length - 1;
         syncStandardFields(message);
 
+        // 渲染更新
         const headName = element.querySelector('.name_text');
         if (headName) headName.textContent = message.name;
         const avatarImg = element.querySelector('.avatar img');
@@ -322,24 +397,20 @@
 
         getContext()?.saveChat?.();
 
+        // 如果是空白新建，自动进入编辑
         if (choice === 'blank' && !fromMenu) {
             triggerEdit(element);
         }
     }
 
-    // 6. 全量扫描
+    // 9. 周期性扫描与挂载
     function scan() {
-        // 放弃使用属性选择器，遍历所有 .mes 然后判断 is_user，防止漏楼层
-        document.querySelectorAll('.mes').forEach(el => {
-            try {
-                const msg = getMessageFromElement(el);
-                if (msg && msg.is_user) {
-                    if (msg.user_swipes) syncCurrentEdit(msg);
-                    addSwipeControls(msg, el);
-                    injectMenuButton(msg, el);
-                }
-            } catch (e) {
-                console.error('[UserSwipe] 渲染楼层出错:', e);
+        document.querySelectorAll('.mes[is_user="true"]').forEach(el => {
+            const msg = getMessageFromElement(el);
+            if (msg) {
+                if (msg.user_swipes) syncCurrentEdit(msg);
+                addSwipeControls(msg, el);
+                injectMenuButton(msg, el);
             }
         });
     }
