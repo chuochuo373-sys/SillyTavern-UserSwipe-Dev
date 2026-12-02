@@ -1,0 +1,11 @@
+{
+  "display_name": "User Swipe",
+  "loading_order": 10,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "戳可",
+  "version": "1.1.0",
+  "homePage": "https://github.com/chuchue373-sys/SillyTavern-UserSwipe-Dev"
+}
