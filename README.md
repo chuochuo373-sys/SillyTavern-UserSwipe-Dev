@@ -1,2 +1,27 @@
-# SillyTavern-UserSwipe-Dev
-应用于SillyTavern的拓展，能够为用户消息添加swipe功能。目前处于测试开发阶段。
+## SillyTavern-UserSwipe-Dev
+
+- 应用于SillyTavern的拓展，能够为用户消息添加swipe功能。
+- 基于**SillyTavern1.19.1版本**开发，未在其他版本进行测试，**可能出现不适配的bug。**
+
+### 安装方法：
+
+1.通过链接安装
+打开SillyTavern扩展程序界面，点击下面的“安装扩展程序”，输入本仓库的链接“https://github.com/chuochuo373-sys/SillyTavern-UserSwipe-Dev”进行安装。
+
+2.手动安装
+下载本仓库内的文件，在SillyTavern的拓展目录`SillyTavern/data/default-user/extensions/`下新建文件夹，将文件放进文件夹里。再重启或刷新SillyTavern页面完成安装。
+
+### 使用说明：
+- 安装插件后，User消息的左上角会新增一个图层图标。点击后，会出现弹窗，可以选择“新建”一个空的swipe，或者“复制”当前swipe的内容。
+- 通过点击消息左下角的“<”切换到上一条，右下角的“>”切换到下一条。
+- 右下角“>”符号下为计数器。例如1/2，表示当前是这层楼的第一条swipe，这层楼总共有两条swipe。
+- 点击最后一条swipe右下角的“>”符号，也会出现“新建”或“复制”的弹窗。
+
+### 特性：
+- 在新建swipe时，如果你当前的User设定和原来的不一致，这层楼的User头像和名称会相应做出变化，由原来的User变更为当前User。可以通过切换swipe来回切换。
+- 在复制swipe时，如果你当前的User设定和原来的不一致，swipe消息内容中的User名字会相应做出变化，由原来的User变更为当前User。
+- User消息的每条swipe拥有独立的思维链或者附件。复制默认会复制当前swipe的思维链或者附件(如有)，为当前swipe添加或删除思维链以及附件时，不会影响其他的swipe。
+- 编辑swipe内容时，点击删除，可选择删除该楼层或单独删除该swipe。
+
+### 使用须知：
+和其他扩展、酒馆助手脚本、美化可能存在兼容性问题。如果在使用本插件的途中，因为与其他扩展、美化主题、酒馆助手脚本发生冲突，或因为未知Bug等原因导致聊天记录错乱、附件丢失之类的问题，后果需由使用者自行承担。
