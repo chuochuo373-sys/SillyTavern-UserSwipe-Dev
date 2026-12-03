@@ -1,75 +1,80 @@
-/* 用户消息滑动控件 - 对齐修正版 */
-.mes {
-    position: relative !important;
-    overflow: visible !important;
+.mes { position: relative; }
+.user-swipe-controls {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  pointer-events: none;
+  min-height: 52px;
 }
-
-/* 左右按钮统一底边对齐 */
-.user-swipe-left {
-    position: absolute !important;
-    bottom: 5px !important;
-    left: 5px !important;
-    z-index: 100 !important;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 18px !important;
-    color: var(--SmartThemeBodyColor, #ccc) !important;
-    opacity: 0.7;
-    transition: opacity 0.2s;
-    cursor: pointer;
-    width: 28px;
-    height: 28px;
+.user-swipe-controls button {
+  pointer-events: auto;
+  background: transparent;
+  border: 0;
+  color: var(--SmartThemeBodyColor);
+  font-size: 1.35em;
+  padding: 2px 7px;
+  min-width: 30px;
+  min-height: 30px;
+  opacity: .8;
 }
-
-.user-swipe-left:hover {
-    opacity: 1;
+.user-swipe-controls button:active { opacity: 1; transform: scale(.95); }
+.user-swipe-left { align-self: flex-end; margin-bottom: 17px; }
+.user-swipe-left[hidden] { display: none !important; }
+.user-swipe-right-col {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  pointer-events: none;
 }
-
-.user-swipe-right-container {
-    position: absolute !important;
-    bottom: 5px !important;
-    right: 5px !important;
-    z-index: 100 !important;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-end;
-}
-
-.user-swipe-right {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 18px !important;
-    color: var(--SmartThemeBodyColor, #ccc) !important;
-    opacity: 0.7;
-    transition: opacity 0.2s;
-    cursor: pointer;
-    width: 28px;
-    height: 28px;
-}
-
-.user-swipe-right:hover {
-    opacity: 1;
-}
-
+.user-swipe-right { pointer-events: auto; }
 .user-swipe-counter {
-    font-size: 11px !important;
-    color: var(--SmartThemeBodyColor, #ccc) !important;
-    line-height: 1;
-    opacity: 0.8;
-    margin-top: -4px;
-    user-select: none;
-    cursor: default;
+  font-size: .85em;
+  line-height: 1.1;
+  opacity: .75;
+  white-space: nowrap;
+  user-select: none;
 }
-
-/* 注入的专属图层按钮 */
-.user-swipe-menu-btn {
-    cursor: pointer;
-    opacity: 0.7;
-    transition: opacity 0.2s;
+.user-swipe-plain-fallback { white-space: pre-wrap; }
+.user-swipe-manager { cursor: pointer; }
+.user-swipe-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0009;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+  overflow-y: auto;
 }
-.user-swipe-menu-btn:hover {
-    opacity: 1;
+.user-swipe-dialog {
+  width: min(92vw, 520px);
+  background: var(--SmartThemeBlurTintColor, #202020);
+  color: var(--SmartThemeBodyColor, #eee);
+  border: 1px solid var(--SmartThemeBorderColor, #555);
+  border-radius: 12px;
+  padding: 22px;
+  box-shadow: 0 8px 30px #0008;
+}
+.user-swipe-dialog-title { font-size: 1.15em; font-weight: 600; margin-bottom: 22px; }
+.user-swipe-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.user-swipe-dialog-actions button {
+  background: transparent;
+  color: var(--SmartThemeBodyColor, #eee);
+  border: 1px solid var(--SmartThemeBorderColor, #555);
+  border-radius: 8px;
+  padding: 9px 14px;
+  font: inherit;
+}
+.user-swipe-dialog-actions button.user-swipe-primary {
+  background: var(--SmartThemeQuoteColor, #555);
+  color: var(--SmartThemeBodyColor, #fff);
 }
