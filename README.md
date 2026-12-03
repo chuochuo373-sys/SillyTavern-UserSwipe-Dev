@@ -6,7 +6,7 @@
 ### 安装方法：
 
 1.通过链接安装
-打开SillyTavern扩展程序界面，点击下面的“安装扩展程序”，输入本仓库的链接“https://github.com/chuochuo373-sys/SillyTavern-UserSwipe-Dev”进行安装。
+打开SillyTavern扩展程序界面，点击下面的“安装扩展程序”，输入本仓库的链接`https://github.com/chuochuo373-sys/SillyTavern-UserSwipe-Dev`进行安装。
 
 2.手动安装
 下载本仓库内的文件，在SillyTavern的拓展目录`SillyTavern/data/default-user/extensions/`下新建文件夹，将文件放进文件夹里。再重启或刷新SillyTavern页面完成安装。
