@@ -1,425 +1,531 @@
-// User Swipe Plugin - Ultimate Version
-(function() {
-    'use strict';
-    const PLUGIN_NAME = 'user-swipe';
-    console.log(`[${PLUGIN_NAME}] 加载中...`);
+/* User Swipe v2.4 - Persona snapshots, reliable actions, and per-Swipe metadata */
+(() => {
+  'use strict';
 
-    function getContext() {
-        try { return SillyTavern.getContext(); } catch { return window.SillyTavern?.getContext?.() || null; }
+  const PLUGIN = 'user-swipe';
+  const KEY = 'user_swipes';
+  const ROOT = 'user-swipe-controls';
+  let observer = null;
+  let queued = false;
+  const bypassDelete = new WeakSet();
+
+  const ctx = () => window.SillyTavern?.getContext?.() || {};
+  const clone = value => {
+    if (value === undefined) return undefined;
+    try { return structuredClone(value); }
+    catch { try { return JSON.parse(JSON.stringify(value)); } catch { return value; } }
+  };
+
+  function avatarFilename(value) {
+    if (!value) return '';
+    const raw = String(value);
+    try {
+      const url = new URL(raw, window.location.origin);
+      const file = url.searchParams.get('file');
+      if (file) return file;
+    } catch {}
+    const match = raw.match(/[?&]file=([^&]+)/);
+    if (match) {
+      try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+    }
+    const last = raw.split('/').pop() || '';
+    try { return decodeURIComponent(last); } catch { return last; }
+  }
+
+  function findAvatarByName(name) {
+    if (!name) return '';
+    const personaMap = ctx().power_user?.personas || {};
+    for (const [file, pName] of Object.entries(personaMap)) {
+      if (pName === name) return avatarFilename(file);
+    }
+    const domItems = document.querySelectorAll('#user_avatar_block .avatar-container, #user_avatar_block .avatar');
+    for (const item of domItems) {
+      const label = item.querySelector('.avatar_name, .ch_name')?.textContent?.trim();
+      if (label === name) {
+        const id = item.getAttribute('data-avatar-id') || item.querySelector('img')?.getAttribute('src');
+        const filename = avatarFilename(id);
+        if (filename) return filename;
+      }
+    }
+    return '';
+  }
+
+  function currentPersona() {
+    const c = ctx();
+    const personaMap = c.power_user?.personas || {};
+    const selectedEl = document.querySelector('#user_avatar_block .avatar-container.selected, #user_avatar_block .avatar.selected');
+    const selectedDomId = selectedEl?.getAttribute('data-avatar-id');
+    const selectedDomImg = selectedEl?.querySelector('img')?.getAttribute('src');
+    const candidates = [
+      c.user_avatar,
+      c.power_user?.user_avatar,
+      c.power_user?.persona_avatar,
+      selectedDomId,
+      selectedDomImg,
+    ].filter(Boolean);
+
+    let avatar = '';
+    for (const candidate of candidates) {
+      const filename = avatarFilename(candidate);
+      if (filename && filename !== 'undefined' && filename !== 'null') { avatar = filename; break; }
     }
 
-    function escapeRegExp(s) {
-        return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const name = personaMap[avatar] || personaMap[c.user_avatar] || c.name1 || 'User';
+    if (!avatar && name) avatar = findAvatarByName(name);
+    return { name: String(name), avatar };
+  }
+
+  function avatarUrl(filename) {
+    if (!filename) return '';
+    const c = ctx();
+    if (typeof c.getThumbnailUrl === 'function') {
+      try { return c.getThumbnailUrl('persona', filename); } catch {}
+    }
+    return `/thumbnail?type=persona&file=${encodeURIComponent(filename)}`;
+  }
+
+  function makeVersion(text, persona, extra = {}, reasoning, files) {
+    const savedExtra = clone(extra && typeof extra === 'object' ? extra : {}) || {};
+    return {
+      text: String(text ?? ''),
+      personaName: String(persona?.name || 'User'),
+      personaAvatar: String(persona?.avatar || ''),
+      reasoning: String(reasoning ?? savedExtra.reasoning ?? ''),
+      files: clone(files ?? savedExtra.files ?? []),
+      extra: savedExtra,
+    };
+  }
+
+  function normalizeVersion(version, fallbackPersona) {
+    if (typeof version === 'string') return makeVersion(version, fallbackPersona);
+    if (!version || typeof version !== 'object') return makeVersion('', fallbackPersona);
+    const name = version.personaName || fallbackPersona.name || 'User';
+    const avatar = version.personaAvatar || findAvatarByName(name) || fallbackPersona.avatar || '';
+    return makeVersion(
+      version.text,
+      { name, avatar },
+      version.extra || {},
+      version.reasoning,
+      version.files,
+    );
+  }
+
+  function ensure(message, element = null) {
+    if (!message?.is_user) return null;
+
+    const legacyName = message.name || 'User';
+    const domAvatar = element
+      ? avatarFilename(element.querySelector('.mesAvatarWrapper img, .avatar img')?.getAttribute('src'))
+      : '';
+    const legacyAvatar = avatarFilename(message.force_avatar) || findAvatarByName(legacyName) || domAvatar;
+
+    let data = message[KEY];
+    if (Array.isArray(data)) {
+      const legacyPersona = { name: legacyName, avatar: legacyAvatar };
+      data = { versions: data.map(v => normalizeVersion(v, legacyPersona)), currentIndex: 0 };
+    } else if (data && Array.isArray(data.versions)) {
+      // Important: do not replace a saved version's Persona with the currently selected Persona.
+      const fallback = { name: legacyName, avatar: '' };
+      data.versions = data.versions.map(v => normalizeVersion(v, fallback));
+    } else {
+      const initialPersona = {
+        name: message.name || currentPersona().name || 'User',
+        avatar: legacyAvatar,
+      };
+      data = {
+        versions: [makeVersion(message.mes || '', initialPersona, message.extra || {}, message.reasoning, message.files)],
+        currentIndex: 0,
+      };
     }
 
-    function getCurrentPersonaInfo() {
-        const context = getContext();
-        const name = context?.name1 || 'User';
-        // 从当前上下文中获取头像文件名，如果没有则提供默认值
-        let avatar = context?.user_avatar || 'user-default.png';
-        return { name, avatar };
+    if (!data.versions.length) {
+      data.versions = [makeVersion('', currentPersona())];
     }
 
-    function parseAvatar(fileUrl) {
-        if (!fileUrl) return 'user-default.png';
-        const match = fileUrl.match(/file=([^&]+)/);
-        return match ? match[1] : fileUrl;
+    // Recover missing personaAvatar from sibling versions with the same personaName, or legacyAvatar.
+    const avatarByName = new Map();
+    for (const v of data.versions) {
+      if (v.personaName && v.personaAvatar && !avatarByName.has(v.personaName)) {
+        avatarByName.set(v.personaName, v.personaAvatar);
+      }
+    }
+    for (const v of data.versions) {
+      if (!v.personaAvatar) {
+        v.personaAvatar = avatarByName.get(v.personaName) || (v.personaName === legacyName ? legacyAvatar : '');
+      }
     }
 
-    // 1. 迁移旧数据
-    function migrateUserSwipeData(message) {
-        if (!message.user_swipes) {
-            // 完全初始化
-            const pInfo = { name: message.name || 'User', avatar: parseAvatar(message.force_avatar) };
-            message.user_swipes = {
-                versions: [{
-                    text: message.mes || '',
-                    personaName: pInfo.name,
-                    personaAvatar: pInfo.avatar,
-                    reasoning: message.reasoning || '',
-                    files: message.files ? JSON.parse(JSON.stringify(message.files)) : [],
-                    extra: message.extra ? JSON.parse(JSON.stringify(message.extra)) : {}
-                }],
-                currentIndex: 0
-            };
-            return;
-        }
+    const index = Number.isInteger(data.currentIndex) ? data.currentIndex : 0;
+    data.currentIndex = Math.max(0, Math.min(index, data.versions.length - 1));
+    message[KEY] = data;
 
-        const us = message.user_swipes;
-        if (!us.versions) us.versions = [];
-        if (us.versions.length === 0) {
-            us.versions.push({ text: '', personaName: 'User', personaAvatar: 'user-default.png' });
-            us.currentIndex = 0;
-        }
+    // Lock legacy messages to their own persona avatar so PERSONA_CHANGED won't overwrite them.
+    const active = data.versions[data.currentIndex];
+    if (!message.force_avatar && active?.personaAvatar) {
+      message.force_avatar = avatarUrl(active.personaAvatar);
+    }
 
-        // 兼容旧版的字符串数组或没有元数据的对象
-        let needSync = false;
-        const defaultPersona = { name: message.name || 'User', avatar: parseAvatar(message.force_avatar) };
+    return data;
+  }
 
-        us.versions = us.versions.map(v => {
-            if (typeof v === 'string') {
-                needSync = true;
-                return {
-                    text: v,
-                    personaName: defaultPersona.name,
-                    personaAvatar: defaultPersona.avatar,
-                    reasoning: '',
-                    files: [],
-                    extra: {}
-                };
-            }
-            // 补齐缺失字段
-            let changed = false;
-            if (v.personaName === undefined) { v.personaName = defaultPersona.name; changed = true; }
-            if (v.personaAvatar === undefined) { v.personaAvatar = defaultPersona.avatar; changed = true; }
-            if (v.reasoning === undefined) { v.reasoning = ''; changed = true; }
-            if (v.files === undefined) { v.files = []; changed = true; }
-            if (v.extra === undefined) { v.extra = {}; changed = true; }
-            if (changed) needSync = true;
-            return v;
+  function snapshot(message, version) {
+    if (!version) return;
+    version.text = String(message.mes ?? version.text ?? '');
+    version.extra = clone(message.extra && typeof message.extra === 'object' ? message.extra : {}) || {};
+    version.reasoning = String(message.reasoning ?? version.extra.reasoning ?? '');
+    version.files = clone(message.files ?? version.extra.files ?? []);
+    // Persona name/avatar intentionally remain those stored on this Swipe.
+  }
+
+  function apply(message, version) {
+    message.mes = version.text;
+    message.name = version.personaName || 'User';
+    message.extra = clone(version.extra || {}) || {};
+    message.reasoning = version.reasoning || '';
+    message.files = clone(version.files || []);
+    if (version.reasoning) message.extra.reasoning = version.reasoning;
+    if (Array.isArray(version.files)) message.extra.files = clone(version.files);
+    const url = avatarUrl(version.personaAvatar);
+    if (url) message.force_avatar = url;
+    else delete message.force_avatar;
+  }
+
+  function save() {
+    try {
+      const result = ctx().saveChat?.();
+      if (result?.catch) result.catch(error => console.error(`[${PLUGIN}] save failed`, error));
+    } catch (error) {
+      console.error(`[${PLUGIN}] save failed`, error);
+    }
+  }
+
+  function messageFor(element) {
+    const id = Number(element.getAttribute('mesid'));
+    return Number.isInteger(id) ? ctx().chat?.[id] : null;
+  }
+
+  function updateHeader(message, element) {
+    const name = element.querySelector('.ch_name .name_text, .name_text');
+    if (name) name.textContent = message.name || 'User';
+    const avatar = element.querySelector('.mesAvatarWrapper img, .avatar img');
+    // Only apply force_avatar; never overwrite older floors with currentPersona().avatar.
+    if (avatar && message.force_avatar) avatar.src = message.force_avatar;
+  }
+
+  function liveMessageElement(id, fallback) {
+    return document.querySelector(`.mes[mesid="${id}"]`) || fallback;
+  }
+
+  function render(message, element, id) {
+    const c = ctx();
+    if (typeof c.updateMessageBlock === 'function') {
+      try {
+        c.updateMessageBlock(id, message, { rerenderMessage: true });
+        const fresh = liveMessageElement(id, element);
+        updateHeader(message, fresh);
+        return fresh;
+      } catch (error) {
+        console.warn(`[${PLUGIN}] updateMessageBlock unavailable; using fallback`, error);
+      }
+    }
+    const target = element.querySelector('.mes_text');
+    if (target) {
+      const formatter = c.messageFormatting || window.messageFormatting;
+      if (typeof formatter === 'function') {
+        try { target.innerHTML = formatter(message.mes, message.name, !!message.is_system, true, id, {}, false); }
+        catch (error) { console.warn(`[${PLUGIN}] message formatting failed`, error); target.textContent = message.mes; }
+      } else {
+        target.textContent = message.mes;
+        target.classList.add('user-swipe-plain-fallback');
+      }
+    }
+    try { c.eventSource?.emit?.(c.event_types?.MESSAGE_UPDATED, id); } catch {}
+    updateHeader(message, element);
+    return element;
+  }
+
+  function updateControls(element, data) {
+    const left = element.querySelector('.user-swipe-left');
+    const counter = element.querySelector('.user-swipe-counter');
+    if (left) left.hidden = data.versions.length < 2;
+    if (counter) counter.textContent = `${data.currentIndex + 1}/${data.versions.length}`;
+  }
+
+  function switchTo(message, element, data, index) {
+    snapshot(message, data.versions[data.currentIndex]);
+    data.currentIndex = Math.max(0, Math.min(index, data.versions.length - 1));
+    const version = data.versions[data.currentIndex];
+    apply(message, version);
+    element = render(message, element, Number(element.getAttribute('mesid')));
+    updateControls(element, data);
+    save();
+    schedule();
+  }
+
+  const ACTION = { CANCEL: 'cancel', NEW: 'new', COPY: 'copy', DELETE: 'delete', DELETE_MESSAGE: 'delete-message' };
+
+  // Prefer SillyTavern's native themed popup; keep a fallback for older builds.
+  async function choose(title, options) {
+    const c = ctx();
+    const Popup = c.Popup;
+    const type = c.POPUP_TYPE?.TEXT;
+    const results = c.POPUP_RESULT || {};
+    if (typeof Popup === 'function' && type !== undefined) {
+      try {
+        const resultMap = new Map();
+        const customButtons = options.filter(o => o.value !== ACTION.CANCEL).map((o, i) => {
+          const result = results[`CUSTOM${i + 1}`] ?? (i + 1);
+          resultMap.set(result, o.value);
+          return { text: o.text, result };
         });
-
-        if (typeof us.currentIndex !== 'number' || us.currentIndex < 0 || us.currentIndex >= us.versions.length) {
-            us.currentIndex = 0;
-            needSync = true;
-        }
-
-        if (needSync) getContext()?.saveChat?.();
-    }
-
-    // 2. 同步到 ST 标准字段
-    function syncStandardFields(message) {
-        const us = message.user_swipes;
-        if (!us || !Array.isArray(us.versions)) return;
-        
-        // 只同步文本给 swipes，保持兼容性
-        message.swipes = us.versions.map(v => v.text);
-        message.swipe_id = us.currentIndex;
-        
-        const current = us.versions[us.currentIndex];
-        if (current) {
-            message.mes = current.text;
-            message.name = current.personaName;
-            message.force_avatar = `/thumbnail?type=persona&file=${current.personaAvatar}`;
-            
-            // 同步元数据
-            message.reasoning = current.reasoning || '';
-            message.files = current.files ? JSON.parse(JSON.stringify(current.files)) : [];
-            if (current.extra) {
-                message.extra = JSON.parse(JSON.stringify(current.extra));
-            }
-        }
-    }
-
-    // 3. 同步当前编辑内容
-    function syncCurrentEdit(message) {
-        const us = message?.user_swipes;
-        if (!us || !Array.isArray(us.versions)) return;
-        const current = us.versions[us.currentIndex];
-        if (!current) return;
-
-        let changed = false;
-        if (typeof message.mes === 'string' && current.text !== message.mes) {
-            current.text = message.mes;
-            changed = true;
-        }
-        if (message.reasoning !== undefined && current.reasoning !== message.reasoning) {
-            current.reasoning = message.reasoning;
-            changed = true;
-        }
-        // 附件和extra通常变化较少，但在编辑界面可能被修改，一并同步
-        if (message.files) {
-            const currentFilesStr = JSON.stringify(current.files);
-            const msgFilesStr = JSON.stringify(message.files);
-            if (currentFilesStr !== msgFilesStr) {
-                current.files = JSON.parse(msgFilesStr);
-                changed = true;
-            }
-        }
-        if (message.extra) {
-            // extra 包含很多 ST 内部变量，只同步关键的
-            if (message.extra.bias !== current.extra?.bias) {
-                if (!current.extra) current.extra = {};
-                current.extra.bias = message.extra.bias;
-                changed = true;
-            }
-        }
-        if (changed) getContext()?.saveChat?.();
-    }
-
-    // 4. 更新渲染
-    function updateMessageContent(message, element, newText) {
-        message.mes = newText;
-        const mesText = element.querySelector('.mes_text');
-        if (!mesText) return;
-        const context = getContext();
-        if (context?.renderMessageText) mesText.innerHTML = context.renderMessageText(message, newText);
-        else if (window.renderMessageText) mesText.innerHTML = window.renderMessageText(message, newText);
-        else mesText.textContent = newText;
-    }
-
-    function triggerEdit(element) {
-        element?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-    }
-
-    function getMessageFromElement(element) {
-        const context = getContext();
-        if (!context?.chat) return null;
-        const mesId = element.getAttribute('mesid');
-        return mesId ? context.chat[mesId] : null;
-    }
-
-    // 5. 调用原生多按钮弹窗
-    async function showCustomPopup(title, options) {
-        const context = getContext();
-        if (!context?.Popup) {
-            // 降级到原生 confirm
-            const res = confirm(title + "\n(确定=第一个按钮, 取消=取消)");
-            return res ? options[0].value : null;
-        }
-        // ST 原生 Popup 支持多按钮数组
-        return new Promise((resolve) => {
-            context.Popup.show({
-                type: 'confirm',
-                title: title,
-                customButtons: options.map(opt => ({
-                    text: opt.text,
-                    result: opt.value,
-                    class: opt.class || 'popup-button-ok'
-                })),
-                onClose: (result) => resolve(result)
-            });
+        const hasCancel = options.some(o => o.value === ACTION.CANCEL);
+        const popup = new Popup(title, type, '', {
+          customButtons,
+          okButton: false,
+          cancelButton: hasCancel ? '取消' : false,
+          wide: false,
+          large: false,
         });
+        const result = await popup.show();
+        if (resultMap.has(result)) return resultMap.get(result);
+        return ACTION.CANCEL;
+      } catch (error) {
+        console.warn(`[${PLUGIN}] native Popup failed; using fallback`, error);
+      }
+    }
+    return new Promise(resolve => {
+      const backdrop = document.createElement('div');
+      backdrop.className = 'user-swipe-dialog-backdrop';
+      const dialog = document.createElement('section');
+      dialog.className = 'user-swipe-dialog';
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      const heading = document.createElement('div');
+      heading.className = 'user-swipe-dialog-title';
+      heading.textContent = title;
+      const actions = document.createElement('div');
+      actions.className = 'user-swipe-dialog-actions';
+      dialog.append(heading, actions);
+      backdrop.append(dialog);
+      let finished = false;
+      const close = value => {
+        if (finished) return;
+        finished = true;
+        document.removeEventListener('keydown', onKey);
+        backdrop.remove();
+        resolve(value);
+      };
+      const onKey = event => { if (event.key === 'Escape') close(ACTION.CANCEL); };
+      options.forEach((option, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = option.text;
+        if (index === 0) button.classList.add('user-swipe-primary');
+        button.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); close(option.value); });
+        actions.append(button);
+      });
+      backdrop.addEventListener('click', event => { if (event.target === backdrop) close(ACTION.CANCEL); });
+      document.addEventListener('keydown', onKey);
+      document.body.append(backdrop);
+      actions.querySelector('button')?.focus();
+    });
+  }
+
+  function actionMenu() {
+    return choose('User Swipe 操作', [
+      { text: '复制当前版本', value: ACTION.COPY },
+      { text: '新建空白版本', value: ACTION.NEW },
+      { text: '取消', value: ACTION.CANCEL },
+    ]);
+  }
+
+  function copyVersion(source, persona) {
+    let text = source.text;
+    if (source.personaName && persona.name && source.personaName !== persona.name) {
+      text = text.split(source.personaName).join(persona.name);
+    }
+    return makeVersion(text, persona, source.extra, source.reasoning, source.files);
+  }
+
+  async function create(message, element, data, mode) {
+    snapshot(message, data.versions[data.currentIndex]);
+    const nextPersona = currentPersona();
+    const source = data.versions[data.currentIndex];
+    const next = mode === ACTION.COPY
+      ? copyVersion(source, nextPersona)
+      : makeVersion('', nextPersona);
+    data.versions.push(next);
+    data.currentIndex = data.versions.length - 1;
+    apply(message, next);
+    element = render(message, element, Number(element.getAttribute('mesid')));
+    updateControls(element, data);
+    save();
+    schedule();
+  }
+
+  async function deleteMessageNative(element) {
+    const button = element.querySelector('.mes_edit_delete');
+    if (!button) return;
+    bypassDelete.add(button);
+    button.click();
+  }
+
+  async function deleteCurrent(message, element, data) {
+    if (data.versions.length === 1) {
+      const choice = await choose('删除这条 User 消息？', [
+        { text: '删除消息', value: ACTION.DELETE_MESSAGE },
+        { text: '取消', value: ACTION.CANCEL },
+      ]);
+      if (choice === ACTION.DELETE_MESSAGE) await deleteMessageNative(element);
+      return;
     }
 
-    // 6. 添加 UI 控件与交互
-    function addSwipeControls(message, element) {
-        if (!message?.is_user || !element) return;
-        if (element.querySelector('.user-swipe-left, .user-swipe-right-container')) return;
+    const choice = await choose('删除操作', [
+      { text: '删除当前 Swipe', value: ACTION.DELETE },
+      { text: '删除整条消息', value: ACTION.DELETE_MESSAGE },
+      { text: '取消', value: ACTION.CANCEL },
+    ]);
+    if (choice === ACTION.DELETE_MESSAGE) {
+      await deleteMessageNative(element);
+      return;
+    }
+    if (choice !== ACTION.DELETE) return;
 
-        migrateUserSwipeData(message);
+    // Exit SillyTavern's native inline edit mode before rendering the remaining swipe.
+    element.querySelector('.mes_edit_cancel')?.click();
 
-        // 创建左右按钮
-        const left = document.createElement('span');
-        left.className = 'user-swipe-left fa-solid fa-chevron-left interactable';
-        left.title = '上一个版本';
+    snapshot(message, data.versions[data.currentIndex]);
+    data.versions.splice(data.currentIndex, 1);
+    data.currentIndex = Math.min(data.currentIndex, data.versions.length - 1);
+    apply(message, data.versions[data.currentIndex]);
+    element = render(message, element, Number(element.getAttribute('mesid')));
+    updateControls(element, data);
+    save();
+    schedule();
+  }
 
-        const right = document.createElement('span');
-        right.className = 'user-swipe-right fa-solid fa-chevron-right interactable';
-        right.title = '下一个/新建';
+  async function openMenu(message, element, data) {
+    const action = await actionMenu();
+    if (action === ACTION.NEW || action === ACTION.COPY) await create(message, element, data, action);
+  }
 
-        const counter = document.createElement('span');
-        counter.className = 'user-swipe-counter';
+  function add(message, element) {
+    if (!message?.is_user || element.querySelector(`.${ROOT}`)) return;
+    const data = ensure(message, element);
 
-        const rightContainer = document.createElement('div');
-        rightContainer.className = 'user-swipe-right-container';
-        rightContainer.appendChild(right);
-        rightContainer.appendChild(counter);
+    const wrap = document.createElement('div');
+    wrap.className = ROOT;
+    const left = document.createElement('button');
+    left.type = 'button';
+    left.className = 'user-swipe-left fa-solid fa-chevron-left';
+    left.title = '上一个版本';
 
-        element.appendChild(left);
-        element.appendChild(rightContainer);
+    const rightColumn = document.createElement('div');
+    rightColumn.className = 'user-swipe-right-col';
+    const right = document.createElement('button');
+    right.type = 'button';
+    right.className = 'user-swipe-right fa-solid fa-chevron-right';
+    right.title = '下一个版本 / 管理版本';
+    const counter = document.createElement('span');
+    counter.className = 'user-swipe-counter';
+    rightColumn.append(right, counter);
+    wrap.append(left, rightColumn);
+    element.append(wrap);
 
-        function updateUI() {
-            const count = message.user_swipes.versions.length;
-            const idx = message.user_swipes.currentIndex;
-            left.style.display = count > 1 ? 'flex' : 'none'; // 保持原逻辑，单版本不显示左箭头
-            counter.textContent = `${idx + 1}/${count}`;
-        }
-        updateUI();
+    left.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      switchTo(message, element, data, data.currentIndex - 1);
+    });
+    right.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      if (data.currentIndex < data.versions.length - 1) switchTo(message, element, data, data.currentIndex + 1);
+      else openMenu(message, element, data);
+    });
 
-        function setVersion(newIndex) {
-            syncCurrentEdit(message);
-            const swipes = message.user_swipes;
-            const total = swipes.versions.length;
-            if (total === 0) return;
-            
-            newIndex = ((newIndex % total) + total) % total;
-            swipes.currentIndex = newIndex;
-            syncStandardFields(message);
-            
-            // 重新渲染楼层头和正文
-            const headName = element.querySelector('.name_text');
-            if (headName) headName.textContent = message.name;
-            
-            const avatarImg = element.querySelector('.avatar img');
-            if (avatarImg && message.force_avatar) avatarImg.src = message.force_avatar;
-
-            updateMessageContent(message, element, swipes.versions[newIndex].text);
-            updateUI();
-            getContext()?.saveChat?.();
-        }
-
-        left.addEventListener('click', (e) => {
-            e.stopPropagation();
-            setVersion(message.user_swipes.currentIndex - 1);
-        });
-
-        right.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const swipes = message.user_swipes;
-            if (swipes.currentIndex < swipes.versions.length - 1) {
-                setVersion(swipes.currentIndex + 1);
-            } else {
-                // 最后一条，点击新建
-                triggerCreateSwipe(message, element, false);
-            }
-        });
-
-        // 拦截删除按钮 (如果存在)
-        const deleteBtn = element.querySelector('.mes_delete');
-        if (deleteBtn && !deleteBtn.dataset.intercepted) {
-            deleteBtn.dataset.intercepted = 'true';
-            deleteBtn.addEventListener('click', async (e) => {
-                const count = message.user_swipes.versions.length;
-                if (count > 1 && !element.classList.contains('editing')) {
-                    // 原生删除逻辑拦截
-                    e.stopPropagation();
-                    e.preventDefault();
-                    
-                    const choice = await showCustomPopup('确定删除这条消息吗？', [
-                        { text: '删除当前Swipe', value: 'current', class: 'popup-button-cancel' },
-                        { text: '删除整层楼', value: 'all', class: 'popup-button-cancel' },
-                        { text: '取消', value: 'cancel', class: 'popup-button-ok' }
-                    ]);
-                    
-                    if (choice === 'current') {
-                        syncCurrentEdit(message);
-                        message.user_swipes.versions.splice(message.user_swipes.currentIndex, 1);
-                        message.user_swipes.currentIndex = Math.max(0, message.user_swipes.currentIndex - 1);
-                        syncStandardFields(message);
-                        // 强制重载页面或者局部刷新，这里简单处理为重新扫描
-                        element.remove();
-                        setTimeout(scan, 50);
-                        getContext()?.saveChat?.();
-                    } else if (choice === 'all') {
-                        // 放行原生删除
-                        deleteBtn.dataset.intercepted = 'false';
-                        deleteBtn.click();
-                    }
-                }
-            }, true);
-        }
+    const toolbar = element.querySelector('.mes_buttons');
+    if (toolbar && !toolbar.querySelector('.user-swipe-manager')) {
+      const manager = document.createElement('div');
+      manager.className = 'mes_button user-swipe-manager fa-solid fa-layer-group interactable';
+      manager.title = '管理 User Swipe';
+      manager.setAttribute('role', 'button');
+      manager.tabIndex = 0;
+      const open = event => { event.preventDefault(); event.stopPropagation(); openMenu(message, element, data); };
+      manager.addEventListener('click', open);
+      manager.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') open(event);
+      });
+      toolbar.append(manager);
     }
 
-    // 7. 注入操作菜单按钮
-    function injectMenuButton(message, element) {
-        if (!message?.is_user || !element) return;
-        const buttons = element.querySelector('.mes_buttons');
-        if (!buttons || buttons.querySelector('.user-swipe-menu-btn')) return;
+    updateControls(element, data);
+    updateHeader(message, element);
+  }
 
-        const btn = document.createElement('div');
-        btn.className = 'mes_button user-swipe-menu-btn fa-solid fa-layer-group interactable';
-        btn.title = '创建/复制 Swipe';
-        
-        btn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            triggerCreateSwipe(message, element, true);
-        });
-        
-        // 插入到小铅笔（编辑）图标后面
-        const editBtn = buttons.querySelector('.mes_edit');
-        if (editBtn) {
-            editBtn.insertAdjacentElement('afterend', btn);
-        } else {
-            buttons.appendChild(btn);
-        }
+  function interceptDelete(event) {
+    const button = event.target.closest('.mes_edit_delete, .edit_delete');
+    if (!button) return;
+    if (bypassDelete.has(button)) {
+      bypassDelete.delete(button);
+      return;
     }
+    const element = button.closest('.mes[is_user="true"]');
+    if (!element) return;
+    const message = messageFor(element);
+    const data = message && ensure(message, element);
+    if (!message || !data || data.versions.length < 1) return;
 
-    // 8. 新建/复制的通用逻辑
-    async function triggerCreateSwipe(message, element, fromMenu) {
-        const us = message.user_swipes;
-        const current = us.versions[us.currentIndex];
-        const currentPersona = getCurrentPersonaInfo();
-        
-        const isPersonaChanged = current.personaName !== currentPersona.name || current.personaAvatar !== currentPersona.avatar;
-        const title = fromMenu ? '创建新 Swipe' : '是否创建新的 swipe？';
-        
-        let options = [];
-        if (fromMenu) {
-            options = [
-                { text: '空白新建', value: 'blank' },
-                { text: '复制当前', value: 'copy' },
-                { text: '取消', value: 'cancel', class: 'popup-button-cancel' }
-            ];
-        } else {
-            // 点击 > 的逻辑
-            options = [
-                { text: '确定', value: 'blank' },
-                { text: '复制', value: 'copy' },
-                { text: '取消', value: 'cancel', class: 'popup-button-cancel' }
-            ];
-        }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    deleteCurrent(message, element, data);
+  }
 
-        const choice = await showCustomPopup(title, options);
-        if (!choice || choice === 'cancel') return;
+  function scan() {
+    queued = false;
+    const c = ctx();
+    if (!Array.isArray(c.chat)) return;
+    document.querySelectorAll('.mes[is_user="true"]').forEach(element => {
+      const message = messageFor(element);
+      if (!message) return;
+      if (element.querySelector(`.${ROOT}`)) {
+        ensure(message, element);
+        updateHeader(message, element);
+      } else {
+        add(message, element);
+      }
+    });
+  }
 
-        syncCurrentEdit(message);
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(scan);
+  }
 
-        let newText = '';
-        if (choice === 'copy') {
-            newText = current.text;
-            // 如果是从 > 触发，且人设变了，自动替换名字
-            if (!fromMenu && isPersonaChanged && current.personaName !== currentPersona.name) {
-                newText = newText.replace(new RegExp(escapeRegExp(current.personaName), 'g'), currentPersona.name);
-            }
-        } else if (choice === 'blank') {
-            newText = ''; // 空白
-        }
-
-        // 创建新版本，继承文件、思维链等元数据（如果复制的话，或者按你的要求默认继承再修改）
-        const newVersion = {
-            text: newText,
-            personaName: currentPersona.name,
-            personaAvatar: currentPersona.avatar,
-            reasoning: choice === 'copy' ? current.reasoning : '',
-            files: choice === 'copy' ? JSON.parse(JSON.stringify(current.files)) : [],
-            extra: choice === 'copy' ? JSON.parse(JSON.stringify(current.extra)) : {}
-        };
-        if (!newVersion.extra) newVersion.extra = {};
-
-        us.versions.push(newVersion);
-        us.currentIndex = us.versions.length - 1;
-        syncStandardFields(message);
-
-        // 渲染更新
-        const headName = element.querySelector('.name_text');
-        if (headName) headName.textContent = message.name;
-        const avatarImg = element.querySelector('.avatar img');
-        if (avatarImg && message.force_avatar) avatarImg.src = message.force_avatar;
-
-        updateMessageContent(message, element, newText);
-        
-        const count = us.versions.length;
-        const left = element.querySelector('.user-swipe-left');
-        const counter = element.querySelector('.user-swipe-counter');
-        if (left) left.style.display = count > 1 ? 'flex' : 'none';
-        if (counter) counter.textContent = `${us.currentIndex + 1}/${count}`;
-
-        getContext()?.saveChat?.();
-
-        // 如果是空白新建，自动进入编辑
-        if (choice === 'blank' && !fromMenu) {
-            triggerEdit(element);
-        }
+  function install() {
+    const c = ctx();
+    for (const name of ['USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_EDITED', 'CHAT_CHANGED']) {
+      if (c.event_types?.[name]) c.eventSource?.on?.(c.event_types[name], schedule);
     }
+    if (c.event_types?.PERSONA_CHANGED) c.eventSource?.on?.(c.event_types.PERSONA_CHANGED, schedule);
 
-    // 9. 周期性扫描与挂载
-    function scan() {
-        document.querySelectorAll('.mes[is_user="true"]').forEach(el => {
-            const msg = getMessageFromElement(el);
-            if (msg) {
-                if (msg.user_swipes) syncCurrentEdit(msg);
-                addSwipeControls(msg, el);
-                injectMenuButton(msg, el);
-            }
-        });
-    }
+    // Capture phase prevents the native "delete whole message" confirmation from opening first.
+    document.addEventListener('click', interceptDelete, true);
 
     const chat = document.getElementById('chat');
-    if (chat) {
-        new MutationObserver(() => setTimeout(scan, 50)).observe(chat, { childList: true, subtree: true });
+    if (chat && !observer) {
+      observer = new MutationObserver(schedule);
+      observer.observe(chat, { childList: true, subtree: true });
     }
-    setTimeout(scan, 500);
-    setInterval(scan, 2000);
-    console.log(`[${PLUGIN_NAME}] 初始化完成`);
+    schedule();
+  }
+
+  function init() {
+    if (!document.getElementById('chat')) { setTimeout(init, 500); return; }
+    install();
+    console.info(`[${PLUGIN}] v2.4 ready`);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
+  else init();
 })();
