@@ -1,4 +1,4 @@
-/* User Swipe v2.4 - Persona snapshots, reliable actions, and per-Swipe metadata */
+/* User Swipe v2.4.1 - Persona snapshots, reliable actions, and per-Swipe metadata */
 (() => {
   'use strict';
 
@@ -124,7 +124,6 @@
       const legacyPersona = { name: legacyName, avatar: legacyAvatar };
       data = { versions: data.map(v => normalizeVersion(v, legacyPersona)), currentIndex: 0 };
     } else if (data && Array.isArray(data.versions)) {
-      // Important: do not replace a saved version's Persona with the currently selected Persona.
       const fallback = { name: legacyName, avatar: '' };
       data.versions = data.versions.map(v => normalizeVersion(v, fallback));
     } else {
@@ -142,7 +141,6 @@
       data.versions = [makeVersion('', currentPersona())];
     }
 
-    // Recover missing personaAvatar from sibling versions with the same personaName, or legacyAvatar.
     const avatarByName = new Map();
     for (const v of data.versions) {
       if (v.personaName && v.personaAvatar && !avatarByName.has(v.personaName)) {
@@ -159,11 +157,13 @@
     data.currentIndex = Math.max(0, Math.min(index, data.versions.length - 1));
     message[KEY] = data;
 
-    // Lock legacy messages to their own persona avatar so PERSONA_CHANGED won't overwrite them.
     const active = data.versions[data.currentIndex];
     if (!message.force_avatar && active?.personaAvatar) {
       message.force_avatar = avatarUrl(active.personaAvatar);
     }
+    
+    // 安全垫：强制同步原生数据
+    syncNativeSwipeData(message, data);
 
     return data;
   }
@@ -174,7 +174,6 @@
     version.extra = clone(message.extra && typeof message.extra === 'object' ? message.extra : {}) || {};
     version.reasoning = String(message.reasoning ?? version.extra.reasoning ?? '');
     version.files = clone(message.files ?? version.extra.files ?? []);
-    // Persona name/avatar intentionally remain those stored on this Swipe.
   }
 
   function apply(message, version) {
@@ -188,6 +187,31 @@
     const url = avatarUrl(version.personaAvatar);
     if (url) message.force_avatar = url;
     else delete message.force_avatar;
+  }
+  
+  // 强制同步原生 swipes 数组，防止插件被禁用时崩溃
+  function syncNativeSwipeData(message, data) {
+    if (!message || !data || !Array.isArray(data.versions)) return;
+    
+    message.swipes = data.versions.map(v => v.text);
+    message.swipe_id = data.currentIndex;
+    
+    if (!Array.isArray(message.swipe_info)) {
+        message.swipe_info = [];
+    }
+    
+    message.swipe_info.length = message.swipes.length;
+    
+    for (let i = 0; i < message.swipes.length; i++) {
+        if (!message.swipe_info[i]) {
+            message.swipe_info[i] = {
+                send_date: message.send_date || Date.now(),
+                gen_started: message.gen_started,
+                gen_finished: message.gen_finished,
+                extra: clone(data.versions[i].extra) || {}
+            };
+        }
+    }
   }
 
   function save() {
@@ -208,7 +232,6 @@
     const name = element.querySelector('.ch_name .name_text, .name_text');
     if (name) name.textContent = message.name || 'User';
     const avatar = element.querySelector('.mesAvatarWrapper img, .avatar img');
-    // Only apply force_avatar; never overwrite older floors with currentPersona().avatar.
     if (avatar && message.force_avatar) avatar.src = message.force_avatar;
   }
 
@@ -256,6 +279,9 @@
     data.currentIndex = Math.max(0, Math.min(index, data.versions.length - 1));
     const version = data.versions[data.currentIndex];
     apply(message, version);
+    
+    syncNativeSwipeData(message, data); 
+    
     element = render(message, element, Number(element.getAttribute('mesid')));
     updateControls(element, data);
     save();
@@ -264,7 +290,6 @@
 
   const ACTION = { CANCEL: 'cancel', NEW: 'new', COPY: 'copy', DELETE: 'delete', DELETE_MESSAGE: 'delete-message' };
 
-  // Prefer SillyTavern's native themed popup; keep a fallback for older builds.
   async function choose(title, options) {
     const c = ctx();
     const Popup = c.Popup;
@@ -357,6 +382,9 @@
     data.versions.push(next);
     data.currentIndex = data.versions.length - 1;
     apply(message, next);
+    
+    syncNativeSwipeData(message, data); 
+    
     element = render(message, element, Number(element.getAttribute('mesid')));
     updateControls(element, data);
     save();
@@ -391,13 +419,13 @@
     }
     if (choice !== ACTION.DELETE) return;
 
-    // Exit SillyTavern's native inline edit mode before rendering the remaining swipe.
     element.querySelector('.mes_edit_cancel')?.click();
 
     snapshot(message, data.versions[data.currentIndex]);
     data.versions.splice(data.currentIndex, 1);
     data.currentIndex = Math.min(data.currentIndex, data.versions.length - 1);
     apply(message, data.versions[data.currentIndex]);
+    syncNativeSwipeData(message, data); 
     element = render(message, element, Number(element.getAttribute('mesid')));
     updateControls(element, data);
     save();
@@ -509,7 +537,6 @@
     }
     if (c.event_types?.PERSONA_CHANGED) c.eventSource?.on?.(c.event_types.PERSONA_CHANGED, schedule);
 
-    // Capture phase prevents the native "delete whole message" confirmation from opening first.
     document.addEventListener('click', interceptDelete, true);
 
     const chat = document.getElementById('chat');
@@ -523,7 +550,7 @@
   function init() {
     if (!document.getElementById('chat')) { setTimeout(init, 500); return; }
     install();
-    console.info(`[${PLUGIN}] v2.4 ready`);
+    console.info(`[${PLUGIN}] v2.4.1 ready`);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
